@@ -51,7 +51,7 @@
     const t = n.t || '', days = (toDate(n.e) - toDate(n.s)) / 864e5;
     if (/試験|テスト/.test(t)) return 'exam';
     if (/final|大会|試合|リーグ|決勝/i.test(t)) return 'match';
-    if (/休業|休止|授業|開始|納会|誕生日/.test(t)) return 'other';
+    if (/休業|休止|授業|開始|納会|誕生日|birthday/i.test(t)) return 'other';
     if (/旅行|trip|stay|flight|✈|ホテル|hotel|帰省|合宿|遠征/i.test(t) || days >= 3) return 'travel';
     return 'other';
   }
