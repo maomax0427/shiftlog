@@ -3,7 +3,7 @@
   const $ = s => document.querySelector(s);
   const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const { pad, ymd, toDate, hm2m, m2hm, dim, yen, man, hours, hShort } = C;
-  const K = { api: 'shiftlog:api', mode: 'shiftlog:mode', tab: 'shiftlog:tab', hol: 'shiftlog:hol', dirty: 'shiftlog:dirty', rows: 'shiftlog:rows' };
+  const K = { api: 'shiftlog:api', mode: 'shiftlog:mode', tab: 'shiftlog:tab', hol: 'shiftlog:hol', dirty: 'shiftlog:dirty', rows: 'shiftlog:rows', share: 'shiftlog:share' };
   const dataKey = () => 'shiftlog:data:' + S.mode;
   const store = {
     get(k, d) { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
@@ -146,6 +146,41 @@
       .concat(d.on.filter(x => x.src === 'actual').map(x => [x.a.end, '', x.wp.name, x.a.start, x.a.end, '', Math.round(x.p.work / 6) / 10, 0, '', x.p.amount, x.tr, x.payDate, '給料実績', stL[x.state]]))
       .sort((a, b) => a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0);
   }
+  // 家計簿アプリなどに渡す「給料の見込み」（給料日ごとの金額・これからのシフト）
+  function shareData() {
+    if (!cfg().shareToken) return null;
+    const d = derive(), now = new Date(), today = ymd(now), y = now.getFullYear();
+    const lo = ymd(new Date(y, now.getMonth() - 3, 1)), hi = ymd(new Date(y, now.getMonth() + 7, 0));
+    const groups = {};
+    d.on.forEach(x => { if (x.payDate >= lo && x.payDate <= hi) (groups[x.payDate + '|' + x.wpId] = groups[x.payDate + '|' + x.wpId] || []).push(x); });
+    const paydays = Object.keys(groups).sort().map(k => {
+      const g = groups[k], sm = sumOf(g), pd = k.split('|')[0];
+      return { date: pd, wp: g[0].wp.name, color: g[0].wp.color, amount: Math.round(sm.total), transport: Math.round(sm.tr), hours: Math.round(sm.work / 6) / 10, shifts: sm.n,
+        state: pd <= today ? 'recv' : sm.plan ? 'plan' : 'earned', actual: g.some(x => x.src === 'actual') };
+    });
+    const months = {};
+    d.on.forEach(x => {
+      const k = x.payDate.slice(0, 7);
+      if (k < (y - 1) + '-01' || k > (y + 1) + '-12') return;
+      const m = months[k] = months[k] || { total: 0, recv: 0, earned: 0, plan: 0 };
+      m.total += x.total; m[x.state] += x.total;
+    });
+    Object.values(months).forEach(m => Object.keys(m).forEach(k => { m[k] = Math.round(m[k]); }));
+    const from = ymd(new Date(now.getTime() - 14 * 864e5)), to = ymd(new Date(now.getTime() + 60 * 864e5));
+    const shifts = d.on.filter(x => x.src !== 'actual' && x.date >= from && x.date <= to)
+      .map(x => ({ date: x.date, start: m2hm(x.s), end: m2hm(x.e), wp: x.wp.name, color: x.wp.color, amount: Math.round(x.total), payDate: x.payDate }));
+    const ys = sumOf(d.on.filter(x => x.payDate.slice(0, 4) === String(y)));
+    const data = { app: 'shiftlog', v: 1, today, year: { y, total: Math.round(ys.total), recv: Math.round(ys.recv), earned: Math.round(ys.earned), plan: Math.round(ys.plan) },
+      months, paydays, shifts, clock: cfg().clock ? { wp: (wpById(cfg().clock.wpId) || {}).name, t: cfg().clock.t } : null };
+    const sig = JSON.stringify(data);
+    data.at = Date.now();
+    return { data, sig };
+  }
+  const shareUrl = () => S.api && cfg().shareToken ? S.api + (S.api.indexOf('?') < 0 ? '?' : '&') + 'share=' + cfg().shareToken : '';
+  function newToken() {
+    const a = new Uint8Array(18); crypto.getRandomValues(a);
+    return Array.from(a, b => 'abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789'[b % 57]).join('');
+  }
   function saveLocal() {
     store.set(dataKey(), { config: S.data.config, shifts: S.data.shifts, events: S.data.events, at: S.lastSync });
   }
@@ -162,9 +197,10 @@
   async function push() {
     const rev0 = S.rev;
     try {
-      const rows = listRows();
-      await api('save', { config: S.data.config, shifts: S.data.shifts, rows });
+      const rows = listRows(), sh = shareData();
+      await api('save', Object.assign({ config: S.data.config, shifts: S.data.shifts, rows }, sh ? { share: sh.data } : {}));
       store.set(K.rows, JSON.stringify(rows));
+      if (sh) store.set(K.share, sh.sig);
       // 送っている間にまた変更があれば、まだ未送信のまま（次の push で送る）
       if (S.rev === rev0) { S.dirty = false; store.set(K.dirty, false); }
     } catch (e) { toast('保存に失敗しました（この端末には保存済み。次の同期で再送します）'); }
@@ -186,8 +222,12 @@
       D = null; saveLocal();
       if (!quiet) toast('カレンダーから ' + derive().all.filter(x => x.src === 'gcal').length + ' 件のシフトを読み込みました');
       // 一覧シートを最新の計算で更新（中身が変わったときだけ）
-      const rows = listRows(), sig = JSON.stringify(rows);
-      if (sig !== store.get(K.rows, '') && !S.dirty) api('save', { rows }).then(() => store.set(K.rows, sig)).catch(() => { });
+      // 家計簿アプリ向けの共有データも、変わったときだけ書き込む
+      const rows = listRows(), sig = JSON.stringify(rows), sh = shareData();
+      const req = {};
+      if (sig !== store.get(K.rows, '')) req.rows = rows;
+      if (sh && sh.sig !== store.get(K.share, '')) req.share = sh.data;
+      if (Object.keys(req).length && !S.dirty) api('save', req).then(() => { store.set(K.rows, sig); if (sh) store.set(K.share, sh.sig); }).catch(() => { });
     } catch (e) {
       toast('同期できませんでした: ' + e.message);
     }
@@ -744,6 +784,20 @@
         + '<p class="hint pad-x">つなぐと、この端末で入れた勤務先・手入力のシフトはスプレッドシートに引き継がれます。</p>';
     }
     h += '</div>';
+    if (S.mode === 'api') {
+      h += '<div class="sec-h"><span>家計簿アプリと連携</span></div><div class="card">';
+      if (!cfg().shareToken) {
+        h += '<div class="guide">給料日ごとの見込み額とこれからのシフトを、家計簿アプリから読めるようにします。共有用の URL は見るだけ（書き換えはできません）。</div>'
+          + '<div class="pad-x"><button class="btn primary block" data-act="shareOn">共有用URLを作る</button></div>';
+      } else {
+        h += (S.ver && S.ver < 3 ? '<div class="guide upd"><b>Apps Script の更新が必要です</b>（最新の Code.gs を貼り付けて「デプロイを管理」→ 新バージョン）</div>' : '')
+          + '<div class="guide">この URL を、家計簿アプリの <b>設定 → シフトログと連携</b> に貼り付けてください。<div class="share-url">' + esc(shareUrl()) + '</div></div>'
+          + '<div class="pad-x share-btns"><button class="btn primary" data-act="shareCopy">コピー</button><button class="btn soft" data-act="shareSend">送る</button></div>'
+          + '<div class="set-row"><div class="l">URLを作り直す<small>前の URL は使えなくなります</small></div><button class="btn sm gray" data-act="shareRenew">作り直す</button></div>'
+          + '<div class="set-row"><div class="l">共有をやめる</div><button class="btn sm danger" data-act="shareOff">やめる</button></div>';
+      }
+      h += '</div>';
+    }
     h += '<div class="sec-h"><span>目標</span></div><div class="card">'
       + '<div class="set-row"><div class="l">年間の目標額<small>給料タブで「あといくら」を表示</small></div><div class="brk"><input class="num-in" type="number" inputmode="numeric" data-c="goal" placeholder="0" value="' + (c.goal ? Math.round(c.goal / 10000) : '') + '"><em>万円</em></div></div>'
       + '<div class="set-row"><div class="l">扶養の壁<small>年収（振込ベース）がこれを超えそうなら知らせる</small></div><select class="sel" data-c="wall">' + WALLS.map(o => '<option value="' + o[0] + '"' + (Number(c.wall) === o[0] ? ' selected' : '') + '>' + o[1] + '</option>').join('') + '</select></div>'
@@ -863,6 +917,12 @@
       case 'pmDetail': pmDetail(); break;
       case 'editAct': openAct(b.dataset.wp, b.dataset.pm); break;
       case 'clockIn': clockChoose(); break;
+      case 'shareOn': case 'shareRenew':
+        if (a === 'shareRenew' && !confirm('URLを作り直しますか？ 家計簿アプリには新しいURLを貼り直してください。')) break;
+        cfg().shareToken = newToken(); store.del(K.share); persist(); render(); break;
+      case 'shareOff': if (confirm('共有をやめますか？ 家計簿アプリからは読めなくなります。')) { delete cfg().shareToken; persist(); render(); } break;
+      case 'shareCopy': navigator.clipboard.writeText(shareUrl()).then(() => toast('コピーしました。家計簿アプリの設定に貼り付けてください'), () => toast('コピーできませんでした')); break;
+      case 'shareSend': if (navigator.share) navigator.share({ title: 'シフトログの共有URL', url: shareUrl() }).catch(() => { }); else navigator.clipboard.writeText(shareUrl()).then(() => toast('コピーしました')); break;
       case 'clockStart': clockIn(b.dataset.id); break;
       case 'clockOut': clockOut(); break;
       case 'clockCancel': if (confirm('今回の勤務は記録しないで終わりますか？')) { cfg().clock = null; persist(); closeSheet(); render(); } break;

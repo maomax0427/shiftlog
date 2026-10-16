@@ -14,12 +14,14 @@
  *   shifts … 手入力したシフト（1シフト1行）
  *   一覧   … カレンダー分も含めた全シフトと給料（アプリが計算して書き込む。分析用）
  *   config … アプリの設定（A2 に JSON）
+ *   share  … 家計簿アプリなどに共有する給料の見込み（A2 に JSON。URL?share=合言葉 で読める）
  *
  * カレンダーの予定は、勤務先の「キーワード」がタイトルに入っているものだけをアプリに返します。
  */
 const SHIFT_SHEET = 'shifts';
 const LIST_SHEET = '一覧';
 const CFG_SHEET = 'config';
+const SHARE_SHEET = 'share';
 const SHIFT_HEAD = ['id', '日付', '開始', '終了', '勤務先ID', '休憩(分)', 'メモ', '作成日時'];
 const LIST_HEAD = ['日付', '曜日', '勤務先', '開始', '終了', '休憩(分)', '実働(時間)', '深夜(時間)', '時給', '給料', '交通費', '支給日', '入力', '状態'];
 
@@ -57,7 +59,16 @@ function setup() {
 function json_(obj) {
   return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);
 }
-function doGet() { return json_({ ok: true, app: 'shiftlog', version: 2 }); }
+// ?share=合言葉 … 家計簿アプリなどに渡す「給料の見込み」（読み取り専用。シフトログのアプリが同期のたびに更新）
+function doGet(e) {
+  const k = e && e.parameter && e.parameter.share;
+  if (!k) return json_({ ok: true, app: 'shiftlog', version: 3 });
+  const cfg = readConfig_();
+  if (!cfg || !cfg.shareToken || k !== cfg.shareToken) return json_({ ok: false, error: 'share link is invalid' });
+  const sh = ss_().getSheetByName(SHARE_SHEET);
+  const v = sh && sh.getRange('A2').getValue();
+  return json_(Object.assign({ ok: true }, v ? JSON.parse(v) : {}));
+}
 
 function doPost(e) {
   try {
@@ -99,7 +110,7 @@ function load_(req) {
   const from = new Date(req.from || Date.now() - 400 * 864e5);
   const to = new Date(req.to || Date.now() + 400 * 864e5);
   const calIds = (req.calendarIds || (config && config.calendarIds) || []);
-  return { ok: true, version: 2, config: config, shifts: readShifts_(), events: events_(calIds, keywords, from, to), at: Date.now() };
+  return { ok: true, version: 3, config: config, shifts: readShifts_(), events: events_(calIds, keywords, from, to), at: Date.now() };
 }
 function keywordsOf_(config) {
   const out = [];
@@ -172,6 +183,11 @@ function calendars_() {
 // アプリの状態をまるごと書き込む（手入力のシフトは数百行程度なので全置き換えで十分）
 function save_(req) {
   if (req.config) cfgSheet_().getRange('A2').setValue(JSON.stringify(req.config));
+  if (req.share) {
+    let sh = ss_().getSheetByName(SHARE_SHEET);
+    if (!sh) { sh = ss_().insertSheet(SHARE_SHEET); sh.getRange('A1').setValue('share (JSON・家計簿アプリ向けの給料見込み)').setFontWeight('bold'); }
+    sh.getRange('A2').setValue(JSON.stringify(req.share));
+  }
   if (req.shifts) {
     const sh = sheet_(SHIFT_SHEET, SHIFT_HEAD);
     sh.getRange('A:D').setNumberFormat('@');
