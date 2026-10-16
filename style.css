@@ -423,3 +423,19 @@ input[type=checkbox] { width: 22px; height: 22px; accent-color: var(--accent); f
 .share-url { margin-top: 8px; padding: 10px 12px; border-radius: 10px; background: var(--field); font-family: ui-monospace, Menlo, monospace; font-size: 11.5px; word-break: break-all; line-height: 1.5; user-select: all; -webkit-user-select: all; }
 .share-btns { display: flex; gap: 8px; }
 .share-btns .btn { flex: 1; }
+
+/* ---------- 終日の予定（旅行・試験など） ---------- */
+:root { --n-travel: #E8F1FD; --n-travel-t: #2F6FDB; --n-exam: #FFF2D2; --n-exam-t: #A86A00; --n-match: #FCE7F0; --n-match-t: #C2185B; --n-other: #EEEEF3; --n-other-t: #6E6E76; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --n-travel: #16264A; --n-travel-t: #7FA8F5; --n-exam: #3A2C0A; --n-exam-t: #F0B429; --n-match: #3A1626; --n-match-t: #F48FB1; --n-other: #2C2C2E; --n-other-t: #A0A0A6; } }
+.nb { display: block; font-style: normal; font-size: 9.5px; font-weight: 700; line-height: 14px; height: 14px; white-space: nowrap; overflow: hidden; text-overflow: clip; padding: 0 3px; margin: 0 -2px; letter-spacing: -.02em; }
+.nb.k-travel { background: var(--n-travel); color: var(--n-travel-t); }
+.nb.k-exam { background: var(--n-exam); color: var(--n-exam-t); }
+.nb.k-match { background: var(--n-match); color: var(--n-match-t); }
+.nb.k-other { background: var(--n-other); color: var(--n-other-t); }
+.notes-d { display: flex; flex-direction: column; gap: 6px; margin-bottom: 8px; }
+.nd { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; padding: 9px 12px; border-radius: 12px; font-size: 14px; }
+.nd small { font-size: 12px; font-weight: 700; white-space: nowrap; }
+.nd.k-travel { background: var(--n-travel); color: var(--n-travel-t); }
+.nd.k-exam { background: var(--n-exam); color: var(--n-exam-t); }
+.nd.k-match { background: var(--n-match); color: var(--n-match-t); }
+.nd.k-other { background: var(--n-other); color: var(--n-other-t); }

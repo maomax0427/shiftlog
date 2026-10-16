@@ -62,7 +62,7 @@ function json_(obj) {
 // ?share=合言葉 … 家計簿アプリなどに渡す「給料の見込み」（読み取り専用。シフトログのアプリが同期のたびに更新）
 function doGet(e) {
   const k = e && e.parameter && e.parameter.share;
-  if (!k) return json_({ ok: true, app: 'shiftlog', version: 3 });
+  if (!k) return json_({ ok: true, app: 'shiftlog', version: 4 });
   const cfg = readConfig_();
   if (!cfg || !cfg.shareToken || k !== cfg.shareToken) return json_({ ok: false, error: 'share link is invalid' });
   const sh = ss_().getSheetByName(SHARE_SHEET);
@@ -110,7 +110,9 @@ function load_(req) {
   const from = new Date(req.from || Date.now() - 400 * 864e5);
   const to = new Date(req.to || Date.now() + 400 * 864e5);
   const calIds = (req.calendarIds || (config && config.calendarIds) || []);
-  return { ok: true, version: 3, config: config, shifts: readShifts_(), events: events_(calIds, keywords, from, to), at: Date.now() };
+  NOTES_ = {};
+  const events = events_(calIds, keywords, from, to);
+  return { ok: true, version: 4, config: config, shifts: readShifts_(), events: events, notes: Object.keys(NOTES_).map(k => NOTES_[k]), at: Date.now() };
 }
 function keywordsOf_(config) {
   const out = [];
@@ -122,11 +124,11 @@ function cals_(ids) {
   return ids.map(id => CalendarApp.getCalendarById(id)).filter(Boolean);
 }
 function events_(calIds, keywords, from, to) {
-  if (!keywords.length) return [];
   try { return eventsFast_(calIds, keywords, from, to); }
   catch (err) { return eventsSlow_(calIds, keywords, from, to); }
 }
 // Calendar API を直接呼ぶ（カレンダーごとに並列・必要な項目だけ・1回で2500件）ので速い
+let NOTES_ = {};
 function eventsFast_(calIds, keywords, from, to) {
   const ids = calIds && calIds.length ? calIds : ['primary'];
   const token = ScriptApp.getOAuthToken();
@@ -144,9 +146,11 @@ function eventsFast_(calIds, keywords, from, to) {
       if (rs.getResponseCode() !== 200) throw new Error('calendar api ' + rs.getResponseCode());
       const j = JSON.parse(rs.getContentText());
       (j.items || []).forEach(ev => {
-        if (ev.status === 'cancelled' || !ev.start || !ev.start.dateTime) return;   // 終日の予定は除く
+        if (ev.status === 'cancelled' || !ev.start) return;
         if ((ev.attendees || []).some(a => a.self && a.responseStatus === 'declined')) return;
         const title = ev.summary || '';
+        // 終日の予定（旅行・試験期間など）は「シフトに入れない理由」としてタイトルと日付だけ返す
+        if (!ev.start.dateTime) { if (ev.start.date) NOTES_[ev.iCalUID + '@' + ev.start.date] = { t: title, s: ev.start.date, e: ev.end.date }; return; }
         const low = title.toLowerCase();
         if (!keywords.some(k => low.indexOf(k) >= 0)) return;
         const st = Date.parse(ev.start.dateTime);
@@ -164,7 +168,11 @@ function eventsSlow_(calIds, keywords, from, to) {
   const out = [];
   cals_(calIds).forEach(cal => {
     cal.getEvents(from, to).forEach(ev => {
-      if (ev.isAllDayEvent()) return;
+      if (ev.isAllDayEvent()) {
+        const d = x => Utilities.formatDate(x, Session.getScriptTimeZone(), 'yyyy-MM-dd');
+        NOTES_[ev.getId() + '@' + d(ev.getAllDayStartDate())] = { t: ev.getTitle() || '', s: d(ev.getAllDayStartDate()), e: d(ev.getAllDayEndDate()) };
+        return;
+      }
       const title = ev.getTitle() || '';
       const low = title.toLowerCase();
       if (!keywords.some(k => low.indexOf(k) >= 0)) return;

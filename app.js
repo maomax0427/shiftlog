@@ -31,11 +31,11 @@
   if (S.api) S.mode = 'api';
 
   function loadLocal() {
-    const empty = { config: Object.assign({}, DEF_CFG), shifts: [], events: [] };
+    const empty = { config: Object.assign({}, DEF_CFG), shifts: [], events: [], notes: [] };
     if (!S.mode) { S.data = empty; return; }
     const c = store.get(dataKey(), null);
-    if (c) S.data = { config: Object.assign({}, DEF_CFG, c.config), shifts: c.shifts || [], events: c.events || [] };
-    else if (S.mode === 'demo') { const d = DEMO.make(); S.data = { config: Object.assign({}, DEF_CFG, d.config), shifts: d.shifts, events: d.events }; }
+    if (c) S.data = { config: Object.assign({}, DEF_CFG, c.config), shifts: c.shifts || [], events: c.events || [], notes: c.notes || [] };
+    else if (S.mode === 'demo') { const d = DEMO.make(); S.data = { config: Object.assign({}, DEF_CFG, d.config), shifts: d.shifts, events: d.events, notes: d.notes || [] }; }
     else S.data = empty;
     S.lastSync = c && c.at || null;
     D = null;
@@ -45,6 +45,30 @@
   const wpById = id => wps().find(w => w.id === id);
   const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
 
+  /* ---------------- 終日の予定（旅行・試験など。シフトに入れない理由） ---------------- */
+  const NOTE_KIND = { travel: '✈️', exam: '📝', match: '🏆', other: '📌' };
+  function noteKind(n) {
+    const t = n.t || '', days = (toDate(n.e) - toDate(n.s)) / 864e5;
+    if (/試験|テスト/.test(t)) return 'exam';
+    if (/final|大会|試合|リーグ|決勝/i.test(t)) return 'match';
+    if (/休業|休止|授業|開始|納会|誕生日/.test(t)) return 'other';
+    if (/旅行|trip|stay|flight|✈|ホテル|hotel|帰省|合宿|遠征/i.test(t) || days >= 3) return 'travel';
+    return 'other';
+  }
+  let NOTES = null;
+  function notes() {
+    if (NOTES) return NOTES;
+    const all = (S.data.notes || []).filter(n => n.s && n.e && n.t).map(n => Object.assign({}, n, { kind: noteKind(n) }));
+    // 旅行の中のホテル泊などは、外側の旅行にまとめる
+    NOTES = all.filter(n => !(n.kind === 'travel' && all.some(m => m !== n && m.kind === 'travel' && m.s <= n.s && m.e >= n.e && (m.s < n.s || m.e > n.e))))
+      .sort((a, b) => a.s < b.s ? -1 : 1);
+    return NOTES;
+  }
+  const RANK = { travel: 0, exam: 1, match: 2, other: 3 };
+  const notesOn = ds => notes().filter(n => n.s <= ds && ds < n.e).sort((a, b) => RANK[a.kind] - RANK[b.kind]);
+  const lastDay = n => ymd(new Date(toDate(n.e).getTime() - 864e5));
+  const noteRange = n => { const l = lastDay(n); return l === n.s ? md(n.s) : md(n.s) + '〜' + md(l); };
+
   /* ---------------- 派生データ ---------------- */
   let D = null;
   function matchWp(title) {
@@ -53,6 +77,7 @@
   }
   function derive() {
     if (D) return D;
+    NOTES = null;
     const today = ymd(new Date()), nowMs = Date.now();
     const ov = cfg().overrides || {};
     const all = [];
@@ -156,7 +181,9 @@
     const paydays = Object.keys(groups).sort().map(k => {
       const g = groups[k], sm = sumOf(g), pd = k.split('|')[0];
       return { date: pd, wp: g[0].wp.name, color: g[0].wp.color, amount: Math.round(sm.total), transport: Math.round(sm.tr), hours: Math.round(sm.work / 6) / 10, shifts: sm.n,
-        state: pd <= today ? 'recv' : sm.plan ? 'plan' : 'earned', actual: g.some(x => x.src === 'actual') };
+        state: pd <= today ? 'recv' : sm.plan ? 'plan' : 'earned', actual: g.some(x => x.src === 'actual'),
+        notes: (() => { const x = g.find(y => y.src !== 'actual'); if (!x) return []; const per = C.periodOf(x.date, x.wp);
+          return notes().filter(n => (n.kind === 'travel' || n.kind === 'exam') && n.s <= per.end && n.e > per.start).map(n => ({ t: n.t, kind: n.kind, s: n.s, e: lastDay(n) })); })() };
     });
     const months = {};
     d.on.forEach(x => {
@@ -182,7 +209,7 @@
     return Array.from(a, b => 'abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789'[b % 57]).join('');
   }
   function saveLocal() {
-    store.set(dataKey(), { config: S.data.config, shifts: S.data.shifts, events: S.data.events, at: S.lastSync });
+    store.set(dataKey(), { config: S.data.config, shifts: S.data.shifts, events: S.data.events, notes: S.data.notes, at: S.lastSync });
   }
   let pushT = null;
   function persist() {
@@ -217,6 +244,7 @@
       if (j.config && fresh) S.data.config = Object.assign({}, DEF_CFG, j.config);
       if (fresh) S.data.shifts = j.shifts || [];
       S.data.events = j.events || [];
+      if (j.notes) S.data.notes = j.notes;
       S.oldScript = !(j.version >= 2); S.ver = j.version || 1; store.set('shiftlog:ver', S.ver);
       S.lastSync = Date.now();
       D = null; saveLocal();
@@ -313,6 +341,8 @@
       const list = d.byDate[ds] || [];
       const cls = ['cell', other ? 'other' : '', ds === S.sel ? 'sel' : '', ds === today ? 'today' : '', w === 0 || S.hol[ds] ? 'sun' : w === 6 ? 'sat' : ''].join(' ');
       h += '<button class="' + cls + '" data-act="day" data-d="' + ds + '"><span class="dn">' + dt.getDate() + '</span>';
+      const nt = notesOn(ds)[0];
+      if (nt) h += '<i class="nb k-' + nt.kind + '">' + (nt.s === ds || i % 7 === 0 ? NOTE_KIND[nt.kind] + esc(nt.t) : '&nbsp;') + '</i>';
       list.slice(0, 2).forEach(x => {
         h += '<i class="chip-s' + (x.off ? ' off' : '') + (x.state === 'plan' ? ' plan' : '') + '" style="--c:' + x.wp.color + '">' + m2hm(x.s) + '<br>' + m2hm(x.e) + '</i>';
       });
@@ -330,8 +360,11 @@
     const hol = S.hol[ds];
     const tot = list.reduce((a, x) => a + x.total, 0);
     let h = '<div class="sec-h"><span>' + mdw(ds) + (hol ? ' <em class="hol">' + esc(hol) + '</em>' : '') + '</span>' + (tot ? '<span class="num">' + yen(tot) + '</span>' : '') + '</div>';
+    const ns = notesOn(ds);
+    if (ns.length) h += '<div class="notes-d">' + ns.map(n => '<div class="nd k-' + n.kind + '"><span>' + NOTE_KIND[n.kind] + ' <b>' + esc(n.t) + '</b></span><small>' + noteRange(n) + '</small></div>').join('') + '</div>';
     h += '<div class="card">';
-    if (!list.length) h += '<div class="empty small">シフトはありません</div>';
+    const block = ns.find(n => n.kind === 'travel' || n.kind === 'exam');
+    if (!list.length) h += '<div class="empty small">' + (block ? esc(block.t) + 'のためシフトなし' : 'シフトはありません') + '</div>';
     list.forEach(x => { h += shiftRow(x); });
     h += '<button class="add-row" data-act="add" data-d="' + ds + '">' + ICON.plus + 'シフトを追加</button></div>';
     return h;

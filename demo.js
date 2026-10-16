@@ -32,6 +32,8 @@ window.DEMO = {
       { id: 'm1', date: ds(d1), start: '18:00', end: '22:00', wpId: 'w1', brk: null, memo: 'ヘルプ', createdAt: '' },
       { id: 'm2', date: ds(d2), start: '13:00', end: '17:00', wpId: 'w2', brk: 0, memo: '模試監督', createdAt: '' },
     ];
-    return { config, events, shifts };
+    const nd = k => ds(new Date(today.getTime() + k * 864e5));
+    const notes = [{ t: '沖縄旅行', s: nd(10), e: nd(14) }, { t: '期末試験期間', s: nd(20), e: nd(25) }, { t: '大会', s: nd(3), e: nd(4) }];
+    return { config, events, shifts, notes };
   },
 };
